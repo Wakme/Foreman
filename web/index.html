@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Foreman Workflow Viewer</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="sidebar" aria-label="Workflow input">
+        <div class="brand">
+          <img src="../assets/foreman-icon.png" alt="" />
+          <div>
+            <h1>Foreman</h1>
+            <p>Workflow viewer</p>
+          </div>
+        </div>
+
+        <div class="toolbar" aria-label="Viewer actions">
+          <button id="loadSample" type="button">Sample</button>
+          <label class="fileButton">
+            Upload
+            <input id="fileInput" type="file" accept="application/json,.json" />
+          </label>
+          <button id="renderButton" type="button">Render</button>
+        </div>
+
+        <textarea id="configInput" spellcheck="false" aria-label="Workflow JSON"></textarea>
+        <pre id="errorBox" class="errorBox" aria-live="polite"></pre>
+      </section>
+
+      <section class="canvasPanel" aria-label="Workflow visualization">
+        <div class="canvasHeader">
+          <div>
+            <p class="eyebrow">Config-driven agent workflow</p>
+            <h2 id="workflowTitle">Untitled workflow</h2>
+          </div>
+          <div id="summary" class="summary"></div>
+        </div>
+
+        <div id="graph" class="graph" aria-label="Workflow graph"></div>
+      </section>
+    </main>
+
+    <script type="module" src="./viewer.js"></script>
+  </body>
+</html>

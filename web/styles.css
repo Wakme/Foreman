@@ -1,0 +1,289 @@
+:root {
+  --ink: #172326;
+  --muted: #647174;
+  --paper: #f6f2e8;
+  --panel: #fffaf0;
+  --line: #d9cdb8;
+  --teal: #0f5964;
+  --teal-2: #d8eef0;
+  --yellow: #f4b63d;
+  --coral: #e66c53;
+  --green: #2f9b69;
+  --shadow: 0 18px 40px rgba(35, 28, 16, 0.16);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink);
+  background:
+    linear-gradient(135deg, rgba(15, 89, 100, 0.12), transparent 32%),
+    linear-gradient(315deg, rgba(244, 182, 61, 0.18), transparent 36%),
+    var(--paper);
+  font-family:
+    Avenir Next,
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+}
+
+button,
+textarea {
+  font: inherit;
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: minmax(320px, 420px) 1fr;
+  gap: 18px;
+  min-height: 100vh;
+  padding: 18px;
+}
+
+.sidebar,
+.canvasPanel {
+  border: 1px solid var(--line);
+  background: rgba(255, 250, 240, 0.88);
+  box-shadow: var(--shadow);
+}
+
+.sidebar {
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  gap: 14px;
+  min-height: 0;
+  padding: 18px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand img {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+}
+
+.brand h1,
+.brand p,
+.canvasHeader h2,
+.eyebrow {
+  margin: 0;
+}
+
+.brand h1 {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.brand p,
+.eyebrow,
+.summary {
+  color: var(--muted);
+}
+
+.toolbar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+button,
+.fileButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  border: 1px solid #bcae95;
+  border-radius: 6px;
+  background: #fff5dc;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+button:hover,
+.fileButton:hover {
+  background: #ffeab7;
+}
+
+.fileButton input {
+  display: none;
+}
+
+textarea {
+  min-height: 360px;
+  resize: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+  color: #243236;
+  background: #fffdf7;
+  font-family:
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.errorBox {
+  min-height: 42px;
+  margin: 0;
+  white-space: pre-wrap;
+  color: #9a3424;
+  font-size: 13px;
+}
+
+.canvasPanel {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.canvasHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 252, 245, 0.72);
+}
+
+.eyebrow {
+  margin-bottom: 4px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0;
+}
+
+.canvasHeader h2 {
+  font-size: 24px;
+}
+
+.summary {
+  align-self: end;
+  text-align: right;
+  font-size: 14px;
+}
+
+.graph {
+  position: relative;
+  overflow: auto;
+  padding: 24px;
+}
+
+.graphInner {
+  position: relative;
+  min-width: 860px;
+  min-height: 520px;
+}
+
+.edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.edge {
+  fill: none;
+  stroke: var(--teal);
+  stroke-width: 2.5;
+}
+
+.edge.loop {
+  stroke: var(--coral);
+  stroke-dasharray: 8 6;
+}
+
+.edgeLabel {
+  position: absolute;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fffdf7;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.node {
+  position: absolute;
+  width: 230px;
+  min-height: 138px;
+  padding: 14px;
+  border: 2px solid #af9e82;
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 10px 24px rgba(36, 31, 21, 0.12);
+}
+
+.node.start {
+  border-color: var(--teal);
+}
+
+.node.loop {
+  border-color: var(--coral);
+}
+
+.nodeHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.nodeName {
+  font-weight: 800;
+}
+
+.badge {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--teal-2);
+  color: var(--teal);
+  font-size: 12px;
+}
+
+.meta {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.meta strong {
+  color: var(--ink);
+}
+
+@media (max-width: 900px) {
+  .shell {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    min-height: 640px;
+  }
+
+  .canvasHeader {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .summary {
+    text-align: left;
+  }
+}

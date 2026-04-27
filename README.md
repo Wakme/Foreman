@@ -21,6 +21,22 @@ npm run workflow -- workflow.example.json --dry-run --force
 
 The example renders a prompt for one article-editing step and verifies that the article title exists.
 
+## Workflow Viewer
+
+Foreman includes a small static workflow viewer:
+
+```bash
+npm run viewer
+```
+
+Then open:
+
+```txt
+http://localhost:4173
+```
+
+The viewer can render the built-in sample, pasted JSON, or an uploaded workflow config. It highlights branches, loops, retry counts, verifiers, and the configured agent adapter.
+
 To try branching and looping without invoking a real agent:
 
 ```bash

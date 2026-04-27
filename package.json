@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "workflow": "node workflow.ts",
-    "check": "node --check workflow.ts"
+    "viewer": "node web/server.js",
+    "check": "node --check workflow.ts && node --check web/viewer.js && node --check web/server.js"
   },
   "engines": {
     "node": ">=22.6"
