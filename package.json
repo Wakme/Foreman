@@ -1,0 +1,12 @@
+{
+  "name": "foreman",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "workflow": "node workflow.ts",
+    "check": "node --check workflow.ts"
+  },
+  "engines": {
+    "node": ">=22.6"
+  }
+}

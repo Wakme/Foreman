@@ -1,0 +1,17 @@
+{
+  "agent": {
+    "cmd": ["claude", "--resume", "-p"]
+  },
+  "state": ".workflow/state.json",
+  "prompt_dir": ".workflow/prompts",
+  "steps": [
+    {
+      "name": "check-article-title",
+      "skill": "skills/article-editor.md",
+      "prompt": "prompts/check-article-title.md",
+      "verify": ["bash", "scripts/verify-article-title.sh"],
+      "retry": 2,
+      "required": true
+    }
+  ]
+}
