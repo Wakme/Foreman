@@ -1,9 +1,13 @@
 {
   "agent": {
-    "cmd": ["claude", "--resume", "-p"]
+    "type": "codex",
+    "cmd": ["codex", "exec"],
+    "prompt_arg": "append"
   },
   "state": ".workflow/state.json",
   "prompt_dir": ".workflow/prompts",
+  "start": "check-article-title",
+  "max_transitions": 20,
   "steps": [
     {
       "name": "check-article-title",
@@ -11,7 +15,8 @@
       "prompt": "prompts/check-article-title.md",
       "verify": ["bash", "scripts/verify-article-title.sh"],
       "retry": 2,
-      "required": true
+      "required": true,
+      "next": null
     }
   ]
 }

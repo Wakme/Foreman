@@ -1,0 +1,46 @@
+{
+  "agent": {
+    "type": "command",
+    "cmd": ["true"],
+    "prompt_arg": "append"
+  },
+  "state": ".workflow/branching-state.json",
+  "prompt_dir": ".workflow/prompts",
+  "start": "check-article-title",
+  "max_transitions": 10,
+  "steps": [
+    {
+      "name": "check-article-title",
+      "skill": "skills/article-editor.md",
+      "prompt": "prompts/check-article-title.md",
+      "verify": ["bash", "scripts/verify-article-title.sh"],
+      "retry": 1,
+      "required": true,
+      "branches": [
+        {
+          "when": "passed",
+          "next": "review-title"
+        },
+        {
+          "when": "failed",
+          "next": null
+        }
+      ]
+    },
+    {
+      "name": "review-title",
+      "skill": "skills/article-editor.md",
+      "prompt": "prompts/check-article-title.md",
+      "verify": ["bash", "scripts/verify-article-title.sh"],
+      "retry": 1,
+      "required": true,
+      "max_runs": 2,
+      "branches": [
+        {
+          "when": "passed",
+          "next": "review-title"
+        }
+      ]
+    }
+  ]
+}
