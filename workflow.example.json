@@ -1,8 +1,6 @@
 {
   "agent": {
-    "type": "codex",
-    "cmd": ["codex", "exec"],
-    "prompt_arg": "append"
+    "cmd": ["codex", "exec"]
   },
   "state": ".workflow/state.json",
   "prompt_dir": ".workflow/prompts",

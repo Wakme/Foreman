@@ -8,7 +8,7 @@ The core idea is to keep workflow state outside the agent conversation:
 
 - A JSON config defines ordered steps.
 - Each step renders a self-contained prompt from a Skill and task prompt.
-- The runner invokes a configured agent adapter.
+- The runner invokes Codex CLI.
 - A verifier checks the result independently.
 - State is written to `.workflow/state.json`, so progress can resume later.
 - Branches and loops are represented as workflow edges, not agent memory.
@@ -35,7 +35,7 @@ Then open:
 http://localhost:4173
 ```
 
-The viewer can render the built-in sample, pasted JSON, or an uploaded workflow config. It highlights branches, loops, retry counts, verifiers, and the configured agent adapter.
+The viewer can render the built-in sample, pasted JSON, or an uploaded workflow config. It highlights branches, loops, retry counts, verifiers, and Codex CLI execution.
 
 To try branching and looping without invoking a real agent:
 
@@ -48,9 +48,7 @@ npm run workflow -- workflow.branching.example.json --dry-run --force
 ```json
 {
   "agent": {
-    "type": "codex",
-    "cmd": ["codex", "exec"],
-    "prompt_arg": "append"
+    "cmd": ["codex", "exec"]
   },
   "state": ".workflow/state.json",
   "prompt_dir": ".workflow/prompts",
@@ -89,27 +87,20 @@ npm run workflow -- workflow.branching.example.json --dry-run --force
 }
 ```
 
-## Agent Adapters
+## Codex CLI
 
-Foreman supports three adapter types:
+Foreman only supports Codex CLI as the agent backend. By default, it runs:
 
-- `command`: run any command. You must provide `cmd`.
-- `codex`: run Codex CLI. Defaults to `["codex", "exec"]`.
-- `adk`: run an ADK command. Defaults to `["adk", "run"]`.
+```bash
+codex exec "<rendered prompt>"
+```
 
-`prompt_arg` controls how the rendered prompt is passed:
-
-- `append`: append the prompt as the final command argument.
-- `stdin`: send the prompt through stdin.
-
-For example:
+You can override the command if your local Codex wrapper needs extra flags:
 
 ```json
 {
   "agent": {
-    "type": "adk",
-    "cmd": ["adk", "run", "my_agent"],
-    "prompt_arg": "stdin"
+    "cmd": ["codex", "exec", "--model", "gpt-5.4"]
   }
 }
 ```

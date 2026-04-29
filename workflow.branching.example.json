@@ -1,8 +1,6 @@
 {
   "agent": {
-    "type": "command",
-    "cmd": ["true"],
-    "prompt_arg": "append"
+    "cmd": ["codex", "exec"]
   },
   "state": ".workflow/branching-state.json",
   "prompt_dir": ".workflow/prompts",

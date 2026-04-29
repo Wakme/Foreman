@@ -4,12 +4,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve as resolvePath } from "node:path";
 
 type JsonObject = Record<string, unknown>;
-type AgentType = "command" | "codex" | "adk";
-type PromptMode = "append" | "stdin";
 type StepStatus = "passed" | "agent_failed" | "verify_failed" | "optional_failed" | "skipped";
 
 interface WorkflowConfig {
-  agent: AgentConfig;
+  agent?: CodexConfig;
   state?: string;
   prompt_dir?: string;
   start?: string;
@@ -17,10 +15,8 @@ interface WorkflowConfig {
   steps: WorkflowStep[];
 }
 
-interface AgentConfig {
-  type?: AgentType;
+interface CodexConfig {
   cmd?: string[];
-  prompt_arg?: PromptMode;
   env?: Record<string, string>;
 }
 
@@ -135,23 +131,25 @@ function assertStringRecord(value: unknown, field: string): Record<string, strin
   return value as Record<string, string>;
 }
 
-function assertAgent(value: unknown): AgentConfig {
+function assertCodexConfig(value: unknown): CodexConfig | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("`agent` is required");
+    throw new Error("`agent` must be an object");
   }
   const agent = value as JsonObject;
-  const type = agent.type ?? "command";
-  if (type !== "command" && type !== "codex" && type !== "adk") {
-    throw new Error("`agent.type` must be command, codex, or adk");
+  if (agent.type !== undefined) {
+    throw new Error("`agent.type` is not supported. Foreman only runs Codex CLI.");
   }
   if (agent.cmd !== undefined) {
     assertStringArray(agent.cmd, "agent.cmd");
   }
-  if (agent.prompt_arg !== undefined && agent.prompt_arg !== "append" && agent.prompt_arg !== "stdin") {
-    throw new Error("`agent.prompt_arg` must be append or stdin");
+  if (agent.prompt_arg !== undefined) {
+    throw new Error("`agent.prompt_arg` is not supported. Foreman passes prompts as the final Codex CLI argument.");
   }
   assertStringRecord(agent.env, "agent.env");
-  return agent as unknown as AgentConfig;
+  return agent as unknown as CodexConfig;
 }
 
 function assertBranches(value: unknown, stepName: string): WorkflowBranch[] | undefined {
@@ -173,7 +171,7 @@ function assertBranches(value: unknown, stepName: string): WorkflowBranch[] | un
 }
 
 function assertConfig(value: JsonObject): WorkflowConfig {
-  const agent = assertAgent(value.agent);
+  const agent = assertCodexConfig(value.agent);
   const steps = value.steps;
 
   if (!Array.isArray(steps)) {
@@ -200,7 +198,9 @@ function assertConfig(value: JsonObject): WorkflowConfig {
   }
 
   const config = value as unknown as WorkflowConfig;
-  config.agent = agent;
+  if (agent) {
+    config.agent = agent;
+  }
   validateEdges(config, names);
   return config;
 }
@@ -221,18 +221,8 @@ function validateEdges(config: WorkflowConfig, names: Set<string>): void {
   }
 }
 
-function agentDefaults(agent: AgentConfig): Required<Pick<AgentConfig, "type" | "cmd" | "prompt_arg">> {
-  const type = agent.type ?? "command";
-  if (agent.cmd) {
-    return { type, cmd: agent.cmd, prompt_arg: agent.prompt_arg ?? "append" };
-  }
-  if (type === "codex") {
-    return { type, cmd: ["codex", "exec"], prompt_arg: agent.prompt_arg ?? "append" };
-  }
-  if (type === "adk") {
-    return { type, cmd: ["adk", "run"], prompt_arg: agent.prompt_arg ?? "stdin" };
-  }
-  throw new Error("`agent.cmd` is required when `agent.type` is command");
+function codexCommand(agent?: CodexConfig): string[] {
+  return agent?.cmd ?? ["codex", "exec"];
 }
 
 function formatCommand(value: string[] | undefined): string {
@@ -257,12 +247,8 @@ function runCommand(
   });
 }
 
-function runAgent(agent: AgentConfig, prompt: string, root: string): SpawnSyncReturns<string> {
-  const defaults = agentDefaults(agent);
-  if (defaults.prompt_arg === "stdin") {
-    return runCommand(defaults.cmd, root, { input: prompt, env: agent.env });
-  }
-  return runCommand([...defaults.cmd, prompt], root, { env: agent.env });
+function runCodex(agent: CodexConfig | undefined, prompt: string, root: string): SpawnSyncReturns<string> {
+  return runCommand([...codexCommand(agent), prompt], root, { env: agent?.env });
 }
 
 function renderPrompt(
@@ -433,11 +419,12 @@ function runStep(
     if (args.dryRun) {
       console.log(`dry-run: rendered prompt ${relative(root, promptPath)}`);
     } else {
-      const agentResult = runAgent(config.agent, prompt, root);
+      const agentResult = runCodex(config.agent, prompt, root);
       const agentStatus = agentResult.status === 0 ? "agent_done" : "agent_failed";
       updateStep(state, step.name, agentStatus, attempt, runCount, {
         prompt: promptPath,
-        agent_type: config.agent.type ?? "command",
+        agent_type: "codex",
+        agent_cmd: codexCommand(config.agent),
         agent_returncode: agentResult.status ?? 1,
         agent_stdout: agentResult.stdout?.slice(-4000) ?? "",
         agent_stderr: agentResult.stderr?.slice(-4000) ?? "",

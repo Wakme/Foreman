@@ -1,8 +1,6 @@
 const sample = {
   agent: {
-    type: "codex",
     cmd: ["codex", "exec"],
-    prompt_arg: "append",
   },
   state: ".workflow/state.json",
   prompt_dir: ".workflow/prompts",
@@ -136,7 +134,7 @@ function labelFor(when) {
 
 function draw(model) {
   title.textContent = model.start;
-  summary.textContent = `${model.steps.length} steps · ${model.edges.filter((edge) => edge.to).length} edges · ${model.agent.type ?? "command"} agent`;
+  summary.textContent = `${model.steps.length} steps · ${model.edges.filter((edge) => edge.to).length} edges · Codex CLI`;
 
   const layout = layoutSteps(model.steps);
   const width = Math.max(860, Math.max(...layout.map((item) => item.x)) + 300);
