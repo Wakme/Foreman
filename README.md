@@ -1,6 +1,6 @@
 # Foreman
 
-![Foreman icon](assets/foreman-icon.png)
+<img src="assets/foreman-icon.png" alt="Foreman icon" width="240" />
 
 Foreman is a small workflow runner for long-running agent tasks.
 
