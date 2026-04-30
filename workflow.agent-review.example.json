@@ -1,0 +1,33 @@
+{
+  "agent": {
+    "cmd": ["codex", "exec"]
+  },
+  "agents": {
+    "reviewer": {
+      "cmd": ["codex", "exec"]
+    }
+  },
+  "state": ".workflow/agent-review-state.json",
+  "prompt_dir": ".workflow/prompts",
+  "start": "check-article-title",
+  "max_transitions": 20,
+  "steps": [
+    {
+      "name": "check-article-title",
+      "skill": "skills/article-editor.md",
+      "prompt": "prompts/check-article-title.md",
+      "verify": {
+        "type": "agent",
+        "agent": "reviewer",
+        "skill": "skills/article-reviewer.md",
+        "prompt": "prompts/review-article-title.md",
+        "pass": {
+          "stdout_includes": "VERDICT: PASS"
+        }
+      },
+      "retry": 2,
+      "required": true,
+      "next": null
+    }
+  ]
+}

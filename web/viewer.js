@@ -2,6 +2,11 @@ const sample = {
   agent: {
     cmd: ["codex", "exec"],
   },
+  agents: {
+    reviewer: {
+      cmd: ["codex", "exec", "--model", "gpt-5"],
+    },
+  },
   state: ".workflow/state.json",
   prompt_dir: ".workflow/prompts",
   start: "plan",
@@ -34,7 +39,14 @@ const sample = {
       name: "review",
       skill: "skills/reviewer.md",
       prompt: "prompts/review.md",
-      verify: ["bash", "scripts/verify-review.sh"],
+      verify: {
+        type: "agent",
+        agent: "reviewer",
+        prompt: "prompts/review-article-title.md",
+        pass: {
+          stdout_includes: "VERDICT: PASS",
+        },
+      },
       retry: 1,
       next: null,
     },
@@ -105,6 +117,7 @@ function normalize(config) {
 
   return {
     agent: config.agent ?? {},
+    agents: config.agents ?? {},
     start: config.start ?? steps[0].name,
     steps,
     edges: steps.flatMap(edgesFor),
@@ -134,7 +147,8 @@ function labelFor(when) {
 
 function draw(model) {
   title.textContent = model.start;
-  summary.textContent = `${model.steps.length} steps · ${model.edges.filter((edge) => edge.to).length} edges · Codex CLI`;
+  const namedAgents = Object.keys(model.agents ?? {}).length;
+  summary.textContent = `${model.steps.length} steps · ${model.edges.filter((edge) => edge.to).length} edges · ${namedAgents + 1} agent profile${namedAgents === 0 ? "" : "s"}`;
 
   const layout = layoutSteps(model.steps);
   const width = Math.max(860, Math.max(...layout.map((item) => item.x)) + 300);
@@ -230,13 +244,27 @@ function nodeHtml(step, x, y, start, loop) {
         ${loop ? '<span class="badge">loop</span>' : ""}
       </div>
       <div class="meta">
+        <div><strong>agent</strong> ${escapeHtml(step.agent ?? "default")}</div>
         <div><strong>skill</strong> ${escapeHtml(step.skill ?? "none")}</div>
-        <div><strong>verify</strong> ${escapeHtml(Array.isArray(step.verify) ? step.verify.join(" ") : "none")}</div>
+        <div><strong>verify</strong> ${escapeHtml(formatVerify(step.verify))}</div>
         <div><strong>retry</strong> ${escapeHtml(String(step.retry ?? 1))}</div>
         <div><strong>max runs</strong> ${escapeHtml(String(step.max_runs ?? "∞"))}</div>
       </div>
     </article>
   `;
+}
+
+function formatVerify(verify) {
+  if (!verify) {
+    return "none";
+  }
+  if (Array.isArray(verify)) {
+    return verify.join(" ");
+  }
+  if (verify.type === "agent") {
+    return `agent:${verify.agent ?? "default"} · ${verify.prompt}`;
+  }
+  return "unknown";
 }
 
 function escapeHtml(value) {

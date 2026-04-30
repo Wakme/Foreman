@@ -8,6 +8,7 @@ type StepStatus = "passed" | "agent_failed" | "verify_failed" | "optional_failed
 
 interface WorkflowConfig {
   agent?: CodexConfig;
+  agents?: Record<string, CodexConfig>;
   state?: string;
   prompt_dir?: string;
   start?: string;
@@ -22,14 +23,32 @@ interface CodexConfig {
 
 interface WorkflowStep {
   name: string;
+  agent?: string;
   skill?: string;
   prompt?: string;
-  verify?: string[];
+  verify?: VerifyConfig;
   retry?: number;
   required?: boolean;
   max_runs?: number;
   next?: string | null;
   branches?: WorkflowBranch[];
+}
+
+type VerifyConfig = string[] | AgentVerifierConfig;
+
+interface AgentVerifierConfig {
+  type: "agent";
+  agent?: string;
+  skill?: string;
+  prompt: string;
+  pass?: AgentVerifierPass;
+}
+
+interface AgentVerifierPass {
+  stdout_includes?: string;
+  stdout_excludes?: string;
+  stderr_includes?: string;
+  stderr_excludes?: string;
 }
 
 interface WorkflowBranch {
@@ -72,6 +91,12 @@ interface StepRunResult {
   status: StepStatus;
   attempt: number;
   runCount: number;
+  details: JsonObject;
+}
+
+interface VerifierExecution {
+  passed: boolean;
+  feedback: string;
   details: JsonObject;
 }
 
@@ -152,6 +177,24 @@ function assertCodexConfig(value: unknown): CodexConfig | undefined {
   return agent as unknown as CodexConfig;
 }
 
+function assertCodexProfiles(value: unknown, field: string): Record<string, CodexConfig> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`\`${field}\` must be an object`);
+  }
+  const profiles: Record<string, CodexConfig> = {};
+  for (const [name, item] of Object.entries(value)) {
+    const profile = assertCodexConfig(item);
+    if (!profile) {
+      throw new Error(`\`${field}.${name}\` must be an object`);
+    }
+    profiles[name] = profile;
+  }
+  return profiles;
+}
+
 function assertBranches(value: unknown, stepName: string): WorkflowBranch[] | undefined {
   if (value === undefined) {
     return undefined;
@@ -170,8 +213,62 @@ function assertBranches(value: unknown, stepName: string): WorkflowBranch[] | un
   return value as WorkflowBranch[];
 }
 
+function assertAgentVerifierPass(value: unknown, field: string): AgentVerifierPass | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`\`${field}\` must be an object`);
+  }
+  const pass = value as JsonObject;
+  const stringFields = [
+    "stdout_includes",
+    "stdout_excludes",
+    "stderr_includes",
+    "stderr_excludes",
+  ] as const;
+  for (const key of stringFields) {
+    const item = pass[key];
+    if (item !== undefined && typeof item !== "string") {
+      throw new Error(`\`${field}.${key}\` must be a string`);
+    }
+  }
+  return pass as AgentVerifierPass;
+}
+
+function assertVerify(value: unknown, stepName: string): VerifyConfig {
+  if (Array.isArray(value)) {
+    return assertStringArray(value, `${stepName}.verify`);
+  }
+  if (!value || typeof value !== "object") {
+    throw new Error(`\`${stepName}.verify\` must be a string list or object`);
+  }
+  const verify = value as JsonObject;
+  if (verify.type !== "agent") {
+    throw new Error(`\`${stepName}.verify.type\` must be \`agent\``);
+  }
+  if (verify.agent !== undefined && typeof verify.agent !== "string") {
+    throw new Error(`\`${stepName}.verify.agent\` must be a string`);
+  }
+  if (verify.skill !== undefined && typeof verify.skill !== "string") {
+    throw new Error(`\`${stepName}.verify.skill\` must be a string`);
+  }
+  if (typeof verify.prompt !== "string" || verify.prompt.length === 0) {
+    throw new Error(`\`${stepName}.verify.prompt\` must be a non-empty string`);
+  }
+  const pass = assertAgentVerifierPass(verify.pass, `${stepName}.verify.pass`);
+  return {
+    type: "agent",
+    agent: verify.agent as string | undefined,
+    skill: verify.skill as string | undefined,
+    prompt: verify.prompt,
+    pass,
+  };
+}
+
 function assertConfig(value: JsonObject): WorkflowConfig {
   const agent = assertCodexConfig(value.agent);
+  const agents = assertCodexProfiles(value.agents, "agents");
   const steps = value.steps;
 
   if (!Array.isArray(steps)) {
@@ -191,8 +288,11 @@ function assertConfig(value: JsonObject): WorkflowConfig {
       throw new Error(`Duplicate step name: ${item.name}`);
     }
     names.add(item.name);
+    if (item.agent !== undefined && typeof item.agent !== "string") {
+      throw new Error(`\`${item.name}.agent\` must be a string`);
+    }
     if (item.verify !== undefined) {
-      assertStringArray(item.verify, `${item.name}.verify`);
+      item.verify = assertVerify(item.verify, item.name);
     }
     assertBranches(item.branches, item.name);
   }
@@ -201,7 +301,11 @@ function assertConfig(value: JsonObject): WorkflowConfig {
   if (agent) {
     config.agent = agent;
   }
+  if (agents) {
+    config.agents = agents;
+  }
   validateEdges(config, names);
+  validateAgentRefs(config);
   return config;
 }
 
@@ -221,12 +325,65 @@ function validateEdges(config: WorkflowConfig, names: Set<string>): void {
   }
 }
 
+function validateAgentRefs(config: WorkflowConfig): void {
+  const agentNames = new Set(Object.keys(config.agents ?? {}));
+  for (const step of config.steps) {
+    if (step.agent && !agentNames.has(step.agent)) {
+      throw new Error(`Step ${step.name} uses unknown agent profile: ${step.agent}`);
+    }
+    if (isAgentVerifier(step.verify) && step.verify.agent && !agentNames.has(step.verify.agent)) {
+      throw new Error(`Step ${step.name} verify uses unknown agent profile: ${step.verify.agent}`);
+    }
+  }
+}
+
 function codexCommand(agent?: CodexConfig): string[] {
   return agent?.cmd ?? ["codex", "exec"];
 }
 
+function isAgentVerifier(verify: VerifyConfig | undefined): verify is AgentVerifierConfig {
+  return !!verify && !Array.isArray(verify);
+}
+
+function resolveAgentProfile(
+  config: WorkflowConfig,
+  agentName: string | undefined,
+  field: string,
+): { name: string; config?: CodexConfig } {
+  if (!agentName) {
+    return { name: "default", config: config.agent };
+  }
+  const profile = config.agents?.[agentName];
+  if (!profile) {
+    throw new Error(`Unknown agent profile for ${field}: ${agentName}`);
+  }
+  return { name: agentName, config: profile };
+}
+
 function formatCommand(value: string[] | undefined): string {
   return value?.join(" ") ?? "";
+}
+
+function agentVerifierPassRule(verify: AgentVerifierConfig): AgentVerifierPass {
+  return verify.pass ?? { stdout_includes: "VERDICT: PASS" };
+}
+
+function describeAgentVerifierPassRule(verify: AgentVerifierConfig): string {
+  const pass = agentVerifierPassRule(verify);
+  const clauses: string[] = [];
+  if (pass.stdout_includes) {
+    clauses.push(`stdout includes \`${pass.stdout_includes}\``);
+  }
+  if (pass.stdout_excludes) {
+    clauses.push(`stdout does not include \`${pass.stdout_excludes}\``);
+  }
+  if (pass.stderr_includes) {
+    clauses.push(`stderr includes \`${pass.stderr_includes}\``);
+  }
+  if (pass.stderr_excludes) {
+    clauses.push(`stderr does not include \`${pass.stderr_excludes}\``);
+  }
+  return clauses.join(" and ") || "the configured pass rule";
 }
 
 function runCommand(
@@ -285,15 +442,69 @@ function renderPrompt(
   }
 
   if (step.verify) {
+    const completionStandard = Array.isArray(step.verify)
+      ? `After your changes, the workflow will run: \`${formatCommand(step.verify)}\`.`
+      : `After your changes, the workflow will ask verifier agent \`${step.verify.agent ?? "default"}\` to review the result using \`${step.verify.prompt}\`.`;
     parts.push(
       "",
       "## Completion Standard",
-      `After your changes, the workflow will run: \`${formatCommand(step.verify)}\`.`,
+      completionStandard,
       "The step is complete only when that verifier passes.",
     );
+    if (isAgentVerifier(step.verify)) {
+      parts.push(`Verifier pass rule: ${describeAgentVerifierPassRule(step.verify)}.`);
+    }
   }
 
   parts.push("", `Attempt: ${attempt}`, `Step run count: ${runCount}`);
+  return `${parts.join("\n").trim()}\n`;
+}
+
+function renderVerifierPrompt(
+  root: string,
+  step: WorkflowStep,
+  verify: AgentVerifierConfig,
+  attempt: number,
+  runCount: number,
+): string {
+  const stepSkillText = readText(resolveFrom(root, step.skill));
+  const stepPromptText = readText(resolveFrom(root, step.prompt));
+  const verifierSkillText = readText(resolveFrom(root, verify.skill));
+  const verifierPromptText = readText(resolveFrom(root, verify.prompt));
+  const parts = [
+    `# Workflow Verifier: ${step.name}`,
+    "",
+    "You are verifying one step in a larger workflow.",
+    "Inspect the current repository state and decide whether the step satisfies its requirements.",
+    "Do not make code changes.",
+  ];
+
+  if (stepSkillText) {
+    parts.push("", "## Step Skill", stepSkillText);
+  }
+
+  if (stepPromptText) {
+    parts.push("", "## Step Prompt", stepPromptText);
+  }
+
+  if (verifierSkillText) {
+    parts.push("", "## Verifier Skill", verifierSkillText);
+  }
+
+  if (verifierPromptText) {
+    parts.push("", "## Verifier Prompt", verifierPromptText);
+  }
+
+  parts.push(
+    "",
+    "## Pass Rule",
+    `Your response is considered a pass only when ${describeAgentVerifierPassRule(verify)}.`,
+    "When the step fails, explain the concrete issues you found.",
+    "",
+    `Attempt: ${attempt}`,
+    `Step run count: ${runCount}`,
+  );
+
   return `${parts.join("\n").trim()}\n`;
 }
 
@@ -332,6 +543,82 @@ function buildFeedback(result: SpawnSyncReturns<string>): string {
     chunks.push(`STDERR:\n${result.stderr.trim()}`);
   }
   return chunks.join("\n\n") || `Command exited with code ${result.status ?? 1}.`;
+}
+
+function agentVerifierPassed(result: SpawnSyncReturns<string>, verify: AgentVerifierConfig): boolean {
+  const pass = agentVerifierPassRule(verify);
+  const stdout = result.stdout ?? "";
+  const stderr = result.stderr ?? "";
+  if (pass.stdout_includes && !stdout.includes(pass.stdout_includes)) {
+    return false;
+  }
+  if (pass.stdout_excludes && stdout.includes(pass.stdout_excludes)) {
+    return false;
+  }
+  if (pass.stderr_includes && !stderr.includes(pass.stderr_includes)) {
+    return false;
+  }
+  if (pass.stderr_excludes && stderr.includes(pass.stderr_excludes)) {
+    return false;
+  }
+  return true;
+}
+
+function runVerifier(
+  config: WorkflowConfig,
+  root: string,
+  promptDir: string,
+  step: WorkflowStep,
+  attempt: number,
+  runCount: number,
+): VerifierExecution {
+  if (!step.verify) {
+    throw new Error(`Step ${step.name} has no verifier`);
+  }
+
+  if (Array.isArray(step.verify)) {
+    const result = runCommand(step.verify, root);
+    return {
+      passed: result.status === 0,
+      feedback: buildFeedback(result),
+      details: {
+        verify_type: "command",
+        verify_cmd: step.verify,
+        verify_returncode: result.status ?? 1,
+        verify_stdout: result.stdout?.slice(-4000) ?? "",
+        verify_stderr: result.stderr?.slice(-4000) ?? "",
+      },
+    };
+  }
+
+  const verifierProfile = resolveAgentProfile(config, step.verify.agent, `${step.name}.verify.agent`);
+  const verifierPrompt = renderVerifierPrompt(root, step, step.verify, attempt, runCount);
+  const verifierPromptPath = resolvePath(promptDir, `${step.name}.run-${runCount}.attempt-${attempt}.verify.md`);
+  writeFileSync(verifierPromptPath, verifierPrompt, "utf8");
+
+  const result = runCodex(verifierProfile.config, verifierPrompt, root);
+  const passed = result.status === 0 && agentVerifierPassed(result, step.verify);
+  const feedback = passed
+    ? buildFeedback(result)
+    : [
+        `Verifier pass rule not satisfied: ${describeAgentVerifierPassRule(step.verify)}.`,
+        buildFeedback(result),
+      ].join("\n\n");
+
+  return {
+    passed,
+    feedback,
+    details: {
+      verify_type: "agent",
+      verify_agent: verifierProfile.name,
+      verify_agent_cmd: codexCommand(verifierProfile.config),
+      verify_prompt: verifierPromptPath,
+      verify_pass_rule: agentVerifierPassRule(step.verify),
+      verify_returncode: result.status ?? 1,
+      verify_stdout: result.stdout?.slice(-4000) ?? "",
+      verify_stderr: result.stderr?.slice(-4000) ?? "",
+    },
+  };
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -419,12 +706,14 @@ function runStep(
     if (args.dryRun) {
       console.log(`dry-run: rendered prompt ${relative(root, promptPath)}`);
     } else {
-      const agentResult = runCodex(config.agent, prompt, root);
+      const executionAgent = resolveAgentProfile(config, step.agent, `${step.name}.agent`);
+      const agentResult = runCodex(executionAgent.config, prompt, root);
       const agentStatus = agentResult.status === 0 ? "agent_done" : "agent_failed";
       updateStep(state, step.name, agentStatus, attempt, runCount, {
         prompt: promptPath,
         agent_type: "codex",
-        agent_cmd: codexCommand(config.agent),
+        agent_profile: executionAgent.name,
+        agent_cmd: codexCommand(executionAgent.config),
         agent_returncode: agentResult.status ?? 1,
         agent_stdout: agentResult.stdout?.slice(-4000) ?? "",
         agent_stderr: agentResult.stderr?.slice(-4000) ?? "",
@@ -455,13 +744,43 @@ function runStep(
       };
     }
 
-    const verifyResult = runCommand(step.verify, root);
-    const status: StepStatus = verifyResult.status === 0 ? "passed" : "verify_failed";
+    if (args.dryRun) {
+      const dryRunDetails: JsonObject = {
+        prompt: promptPath,
+        dry_run: true,
+      };
+      if (Array.isArray(step.verify)) {
+        console.log(`dry-run: skipped verifier ${formatCommand(step.verify)}`);
+        dryRunDetails.verify_type = "command";
+        dryRunDetails.verify_cmd = step.verify;
+      } else {
+        const verifierProfile = resolveAgentProfile(config, step.verify.agent, `${step.name}.verify.agent`);
+        const verifierPrompt = renderVerifierPrompt(root, step, step.verify, attempt, runCount);
+        const verifierPromptPath = resolvePath(promptDir, `${step.name}.run-${runCount}.attempt-${attempt}.verify.md`);
+        writeFileSync(verifierPromptPath, verifierPrompt, "utf8");
+        console.log(`dry-run: rendered verifier prompt ${relative(root, verifierPromptPath)}`);
+        dryRunDetails.verify_type = "agent";
+        dryRunDetails.verify_agent = verifierProfile.name;
+        dryRunDetails.verify_agent_cmd = codexCommand(verifierProfile.config);
+        dryRunDetails.verify_prompt = verifierPromptPath;
+        dryRunDetails.verify_pass_rule = agentVerifierPassRule(step.verify);
+      }
+      updateStep(state, step.name, "passed", attempt, runCount, dryRunDetails);
+      writeJson(statePath, state);
+      console.log(`step ${step.name}: passed (dry-run)`);
+      return {
+        status: "passed",
+        attempt,
+        runCount,
+        details: state.steps[step.name],
+      };
+    }
+
+    const verifier = runVerifier(config, root, promptDir, step, attempt, runCount);
+    const status: StepStatus = verifier.passed ? "passed" : "verify_failed";
     updateStep(state, step.name, status, attempt, runCount, {
       prompt: promptPath,
-      verify_returncode: verifyResult.status ?? 1,
-      verify_stdout: verifyResult.stdout?.slice(-4000) ?? "",
-      verify_stderr: verifyResult.stderr?.slice(-4000) ?? "",
+      ...verifier.details,
     });
     writeJson(statePath, state);
 
@@ -472,12 +791,12 @@ function runStep(
       details: state.steps[step.name],
     };
 
-    if (verifyResult.status === 0) {
+    if (verifier.passed) {
       console.log(`step ${step.name}: passed`);
       return lastResult;
     }
 
-    previousFeedback = buildFeedback(verifyResult);
+    previousFeedback = verifier.feedback;
     console.log(`step ${step.name}: verifier failed`);
   }
 

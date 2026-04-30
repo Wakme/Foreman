@@ -21,6 +21,14 @@ npm run workflow -- workflow.example.json --dry-run --force
 
 The example renders a prompt for one article-editing step and verifies that the article title exists.
 
+In `--dry-run` mode, Foreman renders execution and verifier prompts but does not invoke Codex or shell verifiers.
+
+To try an agent-based reviewer instead of a shell verifier:
+
+```bash
+npm run workflow -- workflow.agent-review.example.json --force
+```
+
 ## Workflow Viewer
 
 Foreman includes a small static workflow viewer:
@@ -50,6 +58,11 @@ npm run workflow -- workflow.branching.example.json --dry-run --force
   "agent": {
     "cmd": ["codex", "exec"]
   },
+  "agents": {
+    "reviewer": {
+      "cmd": ["codex", "exec", "--model", "gpt-5.4"]
+    }
+  },
   "state": ".workflow/state.json",
   "prompt_dir": ".workflow/prompts",
   "start": "move-config",
@@ -57,6 +70,7 @@ npm run workflow -- workflow.branching.example.json --dry-run --force
   "steps": [
     {
       "name": "move-config",
+      "agent": "reviewer",
       "skill": "skills/move-config.md",
       "prompt": "prompts/move-config.md",
       "verify": ["bash", "scripts/verify-config.sh"],
@@ -104,6 +118,59 @@ You can override the command if your local Codex wrapper needs extra flags:
   }
 }
 ```
+
+You can also define named agent profiles and select them per step:
+
+```json
+{
+  "agent": {
+    "cmd": ["codex", "exec"]
+  },
+  "agents": {
+    "reviewer": {
+      "cmd": ["codex", "exec", "--model", "gpt-5.4"]
+    }
+  },
+  "steps": [
+    {
+      "name": "review",
+      "agent": "reviewer"
+    }
+  ]
+}
+```
+
+`agent` is the default executor. `agents` defines named Codex CLI profiles. `step.agent` opts one step into a named profile.
+
+## Verifiers
+
+Foreman supports two verifier shapes.
+
+Use a shell command verifier:
+
+```json
+{
+  "verify": ["bash", "scripts/verify-config.sh"]
+}
+```
+
+Use an agent verifier:
+
+```json
+{
+  "verify": {
+    "type": "agent",
+    "agent": "reviewer",
+    "skill": "skills/article-reviewer.md",
+    "prompt": "prompts/review-article-title.md",
+    "pass": {
+      "stdout_includes": "VERDICT: PASS"
+    }
+  }
+}
+```
+
+Agent verifiers run in a fresh Codex CLI session, just like normal execution steps. The `pass` block is required for deterministic evaluation: Foreman only marks the step as passed when the verifier exits successfully and the configured pass rule matches its output.
 
 ## Branches And Loops
 
