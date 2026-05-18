@@ -23,6 +23,12 @@ The example renders a prompt for one article-editing step and verifies that the 
 
 In `--dry-run` mode, Foreman renders execution and verifier prompts but does not invoke Codex or shell verifiers.
 
+You can inject workflow variables from the CLI:
+
+```bash
+npm run workflow -- workflow.template.example.json --dry-run --force --var SKILL_NAME=article-reviewer
+```
+
 To try an agent-based reviewer instead of a shell verifier:
 
 ```bash
@@ -57,6 +63,9 @@ npm run workflow -- workflow.branching.example.json --dry-run --force
 {
   "agent": {
     "cmd": ["codex", "exec"]
+  },
+  "vars": {
+    "SKILL_NAME": "article-reviewer"
   },
   "agents": {
     "reviewer": {
@@ -100,6 +109,69 @@ npm run workflow -- workflow.branching.example.json --dry-run --force
   ]
 }
 ```
+
+## Variables And Templates
+
+Foreman supports `{{NAME}}` interpolation in workflow config strings. Variables come from `vars`, matching environment variables, and `--var NAME=value` flags. Precedence is:
+
+1. `--var NAME=value`
+2. environment variable `NAME`
+3. `vars.NAME` default from the workflow file
+
+Supported interpolation targets include:
+
+- `state`
+- `prompt_dir`
+- `step.name`
+- `step.skill`
+- `step.prompt`
+- `step.prompt_inline`
+- each string inside `step.verify`
+
+Example:
+
+```json
+{
+  "vars": {
+    "SKILL_NAME": ""
+  },
+  "steps": [
+    {
+      "name": "gen-{{SKILL_NAME}}",
+      "skill": "docs/skills/{{SKILL_NAME}}/SKILL.md",
+      "prompt_inline": "Generate eval cases for {{SKILL_NAME}}",
+      "verify": ["python3", "scripts/validate.py", "docs/eval/cases/{{SKILL_NAME}}/faq.jsonl"]
+    }
+  ]
+}
+```
+
+Run it with either:
+
+```bash
+npm run workflow -- workflow.json --var SKILL_NAME=rider_complaint
+```
+
+or:
+
+```bash
+SKILL_NAME=rider_complaint npm run workflow -- workflow.json
+```
+
+Unknown template variables fail fast with a workflow error.
+
+## Inline Prompts
+
+Use `prompt` for a Markdown file path, or `prompt_inline` for a short inline task. A step cannot define both.
+
+```json
+{
+  "name": "git-commit",
+  "prompt_inline": "Run git add docs/eval/cases/{{SKILL_NAME}} and commit with message feat: add {{SKILL_NAME}} eval cases"
+}
+```
+
+Inline prompts are rendered into the same execution prompt format as file-backed prompts, so retry feedback and verifier instructions still work the same way.
 
 ## Codex CLI
 
@@ -172,6 +244,32 @@ Use an agent verifier:
 
 Agent verifiers run in a fresh Codex CLI session, just like normal execution steps. The `pass` block is required for deterministic evaluation: Foreman only marks the step as passed when the verifier exits successfully and the configured pass rule matches its output.
 
+## Step Outputs
+
+Steps can extract structured outputs from the execution agent's stdout and reuse them later with `{{steps.step_name.outputs.key}}`.
+
+```json
+{
+  "steps": [
+    {
+      "name": "gen-faq",
+      "prompt_inline": "Generate the FAQ cases and print OUTPUT_PATH: <path>",
+      "outputs": {
+        "output_path": "OUTPUT_PATH: (.+)"
+      }
+    },
+    {
+      "name": "gen-conv",
+      "prompt_inline": "Generate conv cases from {{steps.gen-faq.outputs.output_path}}"
+    }
+  ]
+}
+```
+
+Each `outputs` value is a regular expression. Foreman captures the first matching group, trims it, stores it in workflow state, and makes it available to later steps. If a declared output does not match stdout, the step is treated as failed and retried like any other execution failure.
+
+In `--dry-run`, downstream output references only work when those outputs already exist in the saved workflow state, because no execution stdout is produced.
+
 ## Branches And Loops
 
 Without `next` or `branches`, steps run in array order.
@@ -211,4 +309,4 @@ Loops are just edges that point back to an earlier step. Add `max_runs` to stop 
 
 Supported branch `when` values are `passed`, `failed`, `agent_failed`, `verify_failed`, `optional_failed`, and `always`.
 
-Use `--from <step-name>` to resume from a specific step, and `--force` to rerun steps that already passed.
+Use `--from <step-name>` to resume from a specific step, `--force` to rerun steps that already passed, and `--var NAME=value` to override workflow variables.

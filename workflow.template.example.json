@@ -1,0 +1,16 @@
+{
+  "vars": {
+    "SKILL_NAME": "article-reviewer"
+  },
+  "state": ".workflow/{{SKILL_NAME}}.state.json",
+  "prompt_dir": ".workflow/prompts/{{SKILL_NAME}}",
+  "steps": [
+    {
+      "name": "prepare-skill",
+      "skill": "skills/{{SKILL_NAME}}.md",
+      "prompt_inline": "Review the {{SKILL_NAME}} skill and prepare the eval case generation plan.",
+      "verify": ["bash", "scripts/verify-article-title.sh"],
+      "next": null
+    }
+  ]
+}

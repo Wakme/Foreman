@@ -9,6 +9,7 @@ type StepStatus = "passed" | "agent_failed" | "verify_failed" | "optional_failed
 interface WorkflowConfig {
   agent?: CodexConfig;
   agents?: Record<string, CodexConfig>;
+  vars?: Record<string, string>;
   state?: string;
   prompt_dir?: string;
   start?: string;
@@ -26,7 +27,9 @@ interface WorkflowStep {
   agent?: string;
   skill?: string;
   prompt?: string;
+  prompt_inline?: string;
   verify?: VerifyConfig;
+  outputs?: Record<string, string>;
   retry?: number;
   required?: boolean;
   max_runs?: number;
@@ -105,6 +108,12 @@ interface CliArgs {
   dryRun: boolean;
   force: boolean;
   fromStep?: string;
+  vars: Record<string, string>;
+}
+
+interface RenderContext {
+  vars: Record<string, string>;
+  steps: Record<string, StepState>;
 }
 
 function nowIso(): string {
@@ -154,6 +163,22 @@ function assertStringRecord(value: unknown, field: string): Record<string, strin
     }
   }
   return value as Record<string, string>;
+}
+
+function assertStepOutputs(value: unknown, field: string): Record<string, string> | undefined {
+  const outputs = assertStringRecord(value, field);
+  if (!outputs) {
+    return undefined;
+  }
+  for (const [key, pattern] of Object.entries(outputs)) {
+    try {
+      new RegExp(pattern, "m");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`\`${field}.${key}\` is not a valid regex: ${message}`);
+    }
+  }
+  return outputs;
 }
 
 function assertCodexConfig(value: unknown): CodexConfig | undefined {
@@ -269,6 +294,7 @@ function assertVerify(value: unknown, stepName: string): VerifyConfig {
 function assertConfig(value: JsonObject): WorkflowConfig {
   const agent = assertCodexConfig(value.agent);
   const agents = assertCodexProfiles(value.agents, "agents");
+  const vars = assertStringRecord(value.vars, "vars");
   const steps = value.steps;
 
   if (!Array.isArray(steps)) {
@@ -291,6 +317,16 @@ function assertConfig(value: JsonObject): WorkflowConfig {
     if (item.agent !== undefined && typeof item.agent !== "string") {
       throw new Error(`\`${item.name}.agent\` must be a string`);
     }
+    if (item.prompt !== undefined && typeof item.prompt !== "string") {
+      throw new Error(`\`${item.name}.prompt\` must be a string`);
+    }
+    if (item.prompt_inline !== undefined && typeof item.prompt_inline !== "string") {
+      throw new Error(`\`${item.name}.prompt_inline\` must be a string`);
+    }
+    if (item.prompt !== undefined && item.prompt_inline !== undefined) {
+      throw new Error(`\`${item.name}\` cannot define both \`prompt\` and \`prompt_inline\``);
+    }
+    assertStepOutputs(item.outputs, `${item.name}.outputs`);
     if (item.verify !== undefined) {
       item.verify = assertVerify(item.verify, item.name);
     }
@@ -304,9 +340,22 @@ function assertConfig(value: JsonObject): WorkflowConfig {
   if (agents) {
     config.agents = agents;
   }
+  if (vars) {
+    config.vars = vars;
+  }
+  return config;
+}
+
+function validateResolvedConfig(config: WorkflowConfig): void {
+  const names = new Set<string>();
+  for (const step of config.steps) {
+    if (names.has(step.name)) {
+      throw new Error(`Duplicate step name: ${step.name}`);
+    }
+    names.add(step.name);
+  }
   validateEdges(config, names);
   validateAgentRefs(config);
-  return config;
 }
 
 function validateEdges(config: WorkflowConfig, names: Set<string>): void {
@@ -364,6 +413,200 @@ function formatCommand(value: string[] | undefined): string {
   return value?.join(" ") ?? "";
 }
 
+function resolveWorkflowVars(
+  defaults: Record<string, string> | undefined,
+  cliVars: Record<string, string>,
+): Record<string, string> {
+  const vars = { ...(defaults ?? {}) };
+  for (const key of Object.keys(vars)) {
+    const envValue = process.env[key];
+    if (envValue !== undefined) {
+      vars[key] = envValue;
+    }
+  }
+  return { ...vars, ...cliVars };
+}
+
+function resolveTemplateExpression(
+  expression: string,
+  context: RenderContext,
+  options: { allowDeferredStepOutputs: boolean; source: string },
+): string {
+  if (expression.startsWith("steps.")) {
+    if (options.allowDeferredStepOutputs) {
+      return `{{${expression}}}`;
+    }
+
+    const parts = expression.split(".");
+    if (parts.length < 4 || parts[0] !== "steps" || parts[2] !== "outputs") {
+      throw new Error(`Unsupported template reference \`{{${expression}}}\` in ${options.source}`);
+    }
+    const stepName = parts[1];
+    const outputKey = parts.slice(3).join(".");
+    const stepState = context.steps[stepName];
+    const outputs = stepState?.outputs;
+    if (!outputs || typeof outputs !== "object" || Array.isArray(outputs)) {
+      throw new Error(`Step output not available for \`{{${expression}}}\` in ${options.source}`);
+    }
+    const value = (outputs as Record<string, unknown>)[outputKey];
+    if (typeof value !== "string") {
+      throw new Error(`Step output not available for \`{{${expression}}}\` in ${options.source}`);
+    }
+    return value;
+  }
+
+  const value = context.vars[expression];
+  if (value === undefined) {
+    throw new Error(`Unknown template variable \`{{${expression}}}\` in ${options.source}`);
+  }
+  return value;
+}
+
+function interpolateTemplate(
+  value: string,
+  context: RenderContext,
+  options: { allowDeferredStepOutputs: boolean; source: string },
+): string {
+  return value.replace(/{{\s*([^{}]+?)\s*}}/g, (_match, expression: string) =>
+    resolveTemplateExpression(expression, context, options),
+  );
+}
+
+function interpolateOptionalTemplate(
+  value: string | undefined,
+  context: RenderContext,
+  options: { allowDeferredStepOutputs: boolean; source: string },
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  return interpolateTemplate(value, context, options);
+}
+
+function interpolateVerify(
+  verify: VerifyConfig | undefined,
+  context: RenderContext,
+  allowDeferredStepOutputs: boolean,
+  stepName: string,
+): VerifyConfig | undefined {
+  if (!verify) {
+    return undefined;
+  }
+  if (Array.isArray(verify)) {
+    return verify.map((part, index) => interpolateTemplate(part, context, {
+      allowDeferredStepOutputs,
+      source: `${stepName}.verify[${index}]`,
+    }));
+  }
+  return {
+    ...verify,
+    skill: interpolateOptionalTemplate(verify.skill, context, {
+      allowDeferredStepOutputs,
+      source: `${stepName}.verify.skill`,
+    }),
+    prompt: interpolateTemplate(verify.prompt, context, {
+      allowDeferredStepOutputs,
+      source: `${stepName}.verify.prompt`,
+    }),
+  };
+}
+
+function interpolateConfigVariables(config: WorkflowConfig, vars: Record<string, string>): WorkflowConfig {
+  const context: RenderContext = { vars, steps: {} };
+  return {
+    ...config,
+    vars,
+    state: interpolateOptionalTemplate(config.state, context, {
+      allowDeferredStepOutputs: true,
+      source: "state",
+    }),
+    prompt_dir: interpolateOptionalTemplate(config.prompt_dir, context, {
+      allowDeferredStepOutputs: true,
+      source: "prompt_dir",
+    }),
+    start: interpolateOptionalTemplate(config.start, context, {
+      allowDeferredStepOutputs: true,
+      source: "start",
+    }),
+    steps: config.steps.map((step) => ({
+      ...step,
+      name: interpolateTemplate(step.name, context, {
+        allowDeferredStepOutputs: true,
+        source: `${step.name}.name`,
+      }),
+      skill: interpolateOptionalTemplate(step.skill, context, {
+        allowDeferredStepOutputs: true,
+        source: `${step.name}.skill`,
+      }),
+      prompt: interpolateOptionalTemplate(step.prompt, context, {
+        allowDeferredStepOutputs: true,
+        source: `${step.name}.prompt`,
+      }),
+      prompt_inline: interpolateOptionalTemplate(step.prompt_inline, context, {
+        allowDeferredStepOutputs: true,
+        source: `${step.name}.prompt_inline`,
+      }),
+      verify: interpolateVerify(step.verify, context, true, step.name),
+      next: interpolateOptionalTemplate(step.next ?? undefined, context, {
+        allowDeferredStepOutputs: true,
+        source: `${step.name}.next`,
+      }) ?? step.next ?? undefined,
+      branches: step.branches?.map((branch, index) => ({
+        ...branch,
+        next: interpolateOptionalTemplate(branch.next ?? undefined, context, {
+          allowDeferredStepOutputs: true,
+          source: `${step.name}.branches[${index}].next`,
+        }) ?? branch.next ?? undefined,
+      })),
+    })),
+  };
+}
+
+function resolveStepPromptText(root: string, step: WorkflowStep, context: RenderContext): string {
+  if (step.prompt_inline) {
+    return interpolateTemplate(step.prompt_inline, context, {
+      allowDeferredStepOutputs: false,
+      source: `${step.name}.prompt_inline`,
+    });
+  }
+  const promptPath = interpolateOptionalTemplate(step.prompt, context, {
+    allowDeferredStepOutputs: false,
+    source: `${step.name}.prompt`,
+  });
+  return readText(resolveFrom(root, promptPath));
+}
+
+function resolveStepSkillText(root: string, step: WorkflowStep, context: RenderContext): string {
+  const skillPath = interpolateOptionalTemplate(step.skill, context, {
+    allowDeferredStepOutputs: false,
+    source: `${step.name}.skill`,
+  });
+  return readText(resolveFrom(root, skillPath));
+}
+
+function resolveStepVerify(step: WorkflowStep, context: RenderContext): VerifyConfig | undefined {
+  return interpolateVerify(step.verify, context, false, step.name);
+}
+
+function extractStepOutputs(step: WorkflowStep, stdout: string): Record<string, string> | undefined {
+  if (!step.outputs || Object.keys(step.outputs).length === 0) {
+    return undefined;
+  }
+  const extracted: Record<string, string> = {};
+  for (const [key, pattern] of Object.entries(step.outputs)) {
+    const match = new RegExp(pattern, "m").exec(stdout);
+    if (!match) {
+      throw new Error(`Step ${step.name} did not emit output \`${key}\` matching /${pattern}/m`);
+    }
+    const value = match[1];
+    if (value === undefined) {
+      throw new Error(`Step ${step.name} output pattern \`${key}\` needs a capture group`);
+    }
+    extracted[key] = value.trim();
+  }
+  return extracted;
+}
+
 function agentVerifierPassRule(verify: AgentVerifierConfig): AgentVerifierPass {
   return verify.pass ?? { stdout_includes: "VERDICT: PASS" };
 }
@@ -411,12 +654,14 @@ function runCodex(agent: CodexConfig | undefined, prompt: string, root: string):
 function renderPrompt(
   root: string,
   step: WorkflowStep,
+  context: RenderContext,
   attempt: number,
   runCount: number,
   previousFeedback?: string,
 ): string {
-  const skillText = readText(resolveFrom(root, step.skill));
-  const promptText = readText(resolveFrom(root, step.prompt));
+  const skillText = resolveStepSkillText(root, step, context);
+  const promptText = resolveStepPromptText(root, step, context);
+  const verify = resolveStepVerify(step, context);
   const parts = [
     `# Workflow Step: ${step.name}`,
     "",
@@ -441,18 +686,18 @@ function renderPrompt(
     );
   }
 
-  if (step.verify) {
-    const completionStandard = Array.isArray(step.verify)
-      ? `After your changes, the workflow will run: \`${formatCommand(step.verify)}\`.`
-      : `After your changes, the workflow will ask verifier agent \`${step.verify.agent ?? "default"}\` to review the result using \`${step.verify.prompt}\`.`;
+  if (verify) {
+    const completionStandard = Array.isArray(verify)
+      ? `After your changes, the workflow will run: \`${formatCommand(verify)}\`.`
+      : `After your changes, the workflow will ask verifier agent \`${verify.agent ?? "default"}\` to review the result using \`${verify.prompt}\`.`;
     parts.push(
       "",
       "## Completion Standard",
       completionStandard,
       "The step is complete only when that verifier passes.",
     );
-    if (isAgentVerifier(step.verify)) {
-      parts.push(`Verifier pass rule: ${describeAgentVerifierPassRule(step.verify)}.`);
+    if (isAgentVerifier(verify)) {
+      parts.push(`Verifier pass rule: ${describeAgentVerifierPassRule(verify)}.`);
     }
   }
 
@@ -463,12 +708,13 @@ function renderPrompt(
 function renderVerifierPrompt(
   root: string,
   step: WorkflowStep,
+  context: RenderContext,
   verify: AgentVerifierConfig,
   attempt: number,
   runCount: number,
 ): string {
-  const stepSkillText = readText(resolveFrom(root, step.skill));
-  const stepPromptText = readText(resolveFrom(root, step.prompt));
+  const stepSkillText = resolveStepSkillText(root, step, context);
+  const stepPromptText = resolveStepPromptText(root, step, context);
   const verifierSkillText = readText(resolveFrom(root, verify.skill));
   const verifierPromptText = readText(resolveFrom(root, verify.prompt));
   const parts = [
@@ -569,21 +815,23 @@ function runVerifier(
   root: string,
   promptDir: string,
   step: WorkflowStep,
+  context: RenderContext,
   attempt: number,
   runCount: number,
 ): VerifierExecution {
-  if (!step.verify) {
+  const verify = resolveStepVerify(step, context);
+  if (!verify) {
     throw new Error(`Step ${step.name} has no verifier`);
   }
 
-  if (Array.isArray(step.verify)) {
-    const result = runCommand(step.verify, root);
+  if (Array.isArray(verify)) {
+    const result = runCommand(verify, root);
     return {
       passed: result.status === 0,
       feedback: buildFeedback(result),
       details: {
         verify_type: "command",
-        verify_cmd: step.verify,
+        verify_cmd: verify,
         verify_returncode: result.status ?? 1,
         verify_stdout: result.stdout?.slice(-4000) ?? "",
         verify_stderr: result.stderr?.slice(-4000) ?? "",
@@ -591,17 +839,17 @@ function runVerifier(
     };
   }
 
-  const verifierProfile = resolveAgentProfile(config, step.verify.agent, `${step.name}.verify.agent`);
-  const verifierPrompt = renderVerifierPrompt(root, step, step.verify, attempt, runCount);
+  const verifierProfile = resolveAgentProfile(config, verify.agent, `${step.name}.verify.agent`);
+  const verifierPrompt = renderVerifierPrompt(root, step, context, verify, attempt, runCount);
   const verifierPromptPath = resolvePath(promptDir, `${step.name}.run-${runCount}.attempt-${attempt}.verify.md`);
   writeFileSync(verifierPromptPath, verifierPrompt, "utf8");
 
   const result = runCodex(verifierProfile.config, verifierPrompt, root);
-  const passed = result.status === 0 && agentVerifierPassed(result, step.verify);
+  const passed = result.status === 0 && agentVerifierPassed(result, verify);
   const feedback = passed
     ? buildFeedback(result)
     : [
-        `Verifier pass rule not satisfied: ${describeAgentVerifierPassRule(step.verify)}.`,
+        `Verifier pass rule not satisfied: ${describeAgentVerifierPassRule(verify)}.`,
         buildFeedback(result),
       ].join("\n\n");
 
@@ -613,7 +861,7 @@ function runVerifier(
       verify_agent: verifierProfile.name,
       verify_agent_cmd: codexCommand(verifierProfile.config),
       verify_prompt: verifierPromptPath,
-      verify_pass_rule: agentVerifierPassRule(step.verify),
+      verify_pass_rule: agentVerifierPassRule(verify),
       verify_returncode: result.status ?? 1,
       verify_stdout: result.stdout?.slice(-4000) ?? "",
       verify_stderr: result.stderr?.slice(-4000) ?? "",
@@ -625,13 +873,14 @@ function parseArgs(argv: string[]): CliArgs {
   const args = [...argv];
   const configPath = args.shift();
   if (!configPath) {
-    throw new Error("Usage: node workflow.ts <config> [--dry-run] [--force] [--from <step>]");
+    throw new Error("Usage: node workflow.ts <config> [--dry-run] [--force] [--from <step>] [--var NAME=value]");
   }
 
   const parsed: CliArgs = {
     configPath,
     dryRun: false,
     force: false,
+    vars: {},
   };
 
   while (args.length > 0) {
@@ -646,6 +895,16 @@ function parseArgs(argv: string[]): CliArgs {
         throw new Error("`--from` needs a step name");
       }
       parsed.fromStep = fromStep;
+    } else if (arg === "--var") {
+      const assignment = args.shift();
+      if (!assignment || !assignment.includes("=")) {
+        throw new Error("`--var` needs NAME=value");
+      }
+      const [name, ...rest] = assignment.split("=");
+      if (!name) {
+        throw new Error("`--var` needs NAME=value");
+      }
+      parsed.vars[name] = rest.join("=");
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -663,6 +922,10 @@ function runStep(
   step: WorkflowStep,
   args: CliArgs,
 ): StepRunResult {
+  const context: RenderContext = {
+    vars: config.vars ?? {},
+    steps: state.steps,
+  };
   const previousRunCount = stateRunCount(state, step.name);
   const runCount = previousRunCount + 1;
   const maxRuns = step.max_runs ?? Number.POSITIVE_INFINITY;
@@ -699,7 +962,7 @@ function runStep(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     console.log(`step ${step.name}: attempt ${attempt}/${maxAttempts}`);
-    const prompt = renderPrompt(root, step, attempt, runCount, previousFeedback);
+    const prompt = renderPrompt(root, step, context, attempt, runCount, previousFeedback);
     const promptPath = resolvePath(promptDir, `${step.name}.run-${runCount}.attempt-${attempt}.md`);
     writeFileSync(promptPath, prompt, "utf8");
 
@@ -708,7 +971,16 @@ function runStep(
     } else {
       const executionAgent = resolveAgentProfile(config, step.agent, `${step.name}.agent`);
       const agentResult = runCodex(executionAgent.config, prompt, root);
-      const agentStatus = agentResult.status === 0 ? "agent_done" : "agent_failed";
+      let extractedOutputs: Record<string, string> | undefined;
+      let outputError: string | undefined;
+      if (agentResult.status === 0) {
+        try {
+          extractedOutputs = extractStepOutputs(step, agentResult.stdout ?? "");
+        } catch (error) {
+          outputError = error instanceof Error ? error.message : String(error);
+        }
+      }
+      const agentStatus = agentResult.status === 0 && !outputError ? "agent_done" : "agent_failed";
       updateStep(state, step.name, agentStatus, attempt, runCount, {
         prompt: promptPath,
         agent_type: "codex",
@@ -717,11 +989,13 @@ function runStep(
         agent_returncode: agentResult.status ?? 1,
         agent_stdout: agentResult.stdout?.slice(-4000) ?? "",
         agent_stderr: agentResult.stderr?.slice(-4000) ?? "",
+        ...(extractedOutputs ? { outputs: extractedOutputs } : {}),
+        ...(outputError ? { output_error: outputError } : {}),
       });
       writeJson(statePath, state);
 
-      if (agentResult.status !== 0) {
-        previousFeedback = buildFeedback(agentResult);
+      if (agentResult.status !== 0 || outputError) {
+        previousFeedback = outputError ? `${buildFeedback(agentResult)}\n\n${outputError}`.trim() : buildFeedback(agentResult);
         lastResult = {
           status: "agent_failed",
           attempt,
@@ -733,7 +1007,10 @@ function runStep(
     }
 
     if (!step.verify) {
-      updateStep(state, step.name, "passed", attempt, runCount, { prompt: promptPath });
+      updateStep(state, step.name, "passed", attempt, runCount, {
+        ...state.steps[step.name],
+        prompt: promptPath,
+      });
       writeJson(statePath, state);
       console.log(`step ${step.name}: passed`);
       return {
@@ -746,16 +1023,21 @@ function runStep(
 
     if (args.dryRun) {
       const dryRunDetails: JsonObject = {
+        ...state.steps[step.name],
         prompt: promptPath,
         dry_run: true,
       };
-      if (Array.isArray(step.verify)) {
-        console.log(`dry-run: skipped verifier ${formatCommand(step.verify)}`);
+      const verify = resolveStepVerify(step, context);
+      if (Array.isArray(verify)) {
+        console.log(`dry-run: skipped verifier ${formatCommand(verify)}`);
         dryRunDetails.verify_type = "command";
-        dryRunDetails.verify_cmd = step.verify;
+        dryRunDetails.verify_cmd = verify;
       } else {
-        const verifierProfile = resolveAgentProfile(config, step.verify.agent, `${step.name}.verify.agent`);
-        const verifierPrompt = renderVerifierPrompt(root, step, step.verify, attempt, runCount);
+        if (!verify) {
+          throw new Error(`Step ${step.name} has no verifier`);
+        }
+        const verifierProfile = resolveAgentProfile(config, verify.agent, `${step.name}.verify.agent`);
+        const verifierPrompt = renderVerifierPrompt(root, step, context, verify, attempt, runCount);
         const verifierPromptPath = resolvePath(promptDir, `${step.name}.run-${runCount}.attempt-${attempt}.verify.md`);
         writeFileSync(verifierPromptPath, verifierPrompt, "utf8");
         console.log(`dry-run: rendered verifier prompt ${relative(root, verifierPromptPath)}`);
@@ -763,7 +1045,7 @@ function runStep(
         dryRunDetails.verify_agent = verifierProfile.name;
         dryRunDetails.verify_agent_cmd = codexCommand(verifierProfile.config);
         dryRunDetails.verify_prompt = verifierPromptPath;
-        dryRunDetails.verify_pass_rule = agentVerifierPassRule(step.verify);
+        dryRunDetails.verify_pass_rule = agentVerifierPassRule(verify);
       }
       updateStep(state, step.name, "passed", attempt, runCount, dryRunDetails);
       writeJson(statePath, state);
@@ -776,9 +1058,10 @@ function runStep(
       };
     }
 
-    const verifier = runVerifier(config, root, promptDir, step, attempt, runCount);
+    const verifier = runVerifier(config, root, promptDir, step, context, attempt, runCount);
     const status: StepStatus = verifier.passed ? "passed" : "verify_failed";
     updateStep(state, step.name, status, attempt, runCount, {
+      ...state.steps[step.name],
       prompt: promptPath,
       ...verifier.details,
     });
@@ -874,7 +1157,9 @@ function nextStepName(
 function runWorkflow(args: CliArgs): number {
   const configPath = resolvePath(args.configPath);
   const root = dirname(configPath);
-  const config = assertConfig(loadJson<JsonObject>(configPath));
+  const baseConfig = assertConfig(loadJson<JsonObject>(configPath));
+  const config = interpolateConfigVariables(baseConfig, resolveWorkflowVars(baseConfig.vars, args.vars));
+  validateResolvedConfig(config);
   const statePath = resolveFrom(root, config.state) ?? resolvePath(root, ".workflow/state.json");
   const promptDir = resolveFrom(root, config.prompt_dir) ?? resolvePath(root, ".workflow/prompts");
   const state: WorkflowState = existsSync(statePath)
