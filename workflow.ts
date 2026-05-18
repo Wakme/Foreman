@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve as resolvePath } from "node:path";
 
 type JsonObject = Record<string, unknown>;
@@ -101,6 +101,12 @@ interface VerifierExecution {
   passed: boolean;
   feedback: string;
   details: JsonObject;
+}
+
+interface CommandResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
 }
 
 interface CliArgs {
@@ -413,6 +419,14 @@ function formatCommand(value: string[] | undefined): string {
   return value?.join(" ") ?? "";
 }
 
+function sliceTail(value: string, length = 4000): string {
+  return value.slice(-length);
+}
+
+function logFilePath(promptDir: string, stepName: string, runCount: number, attempt: number, phase: string, stream: "stdout" | "stderr"): string {
+  return resolvePath(promptDir, "logs", `${stepName}.run-${runCount}.attempt-${attempt}.${phase}.${stream}.log`);
+}
+
 function resolveWorkflowVars(
   defaults: Record<string, string> | undefined,
   cliVars: Record<string, string>,
@@ -629,26 +643,124 @@ function describeAgentVerifierPassRule(verify: AgentVerifierConfig): string {
   return clauses.join(" and ") || "the configured pass rule";
 }
 
-function runCommand(
+async function runCommand(
   cmd: string[],
   cwd: string,
-  options: { input?: string; env?: Record<string, string> } = {},
-): SpawnSyncReturns<string> {
+  options: {
+    input?: string;
+    env?: Record<string, string>;
+    stdoutPath?: string;
+    stderrPath?: string;
+    streamOutput?: boolean;
+  } = {},
+): Promise<CommandResult> {
   const [command, ...args] = cmd;
   if (!command) {
     throw new Error("Cannot run an empty command");
   }
-  return spawnSync(command, args, {
-    cwd,
-    input: options.input,
-    encoding: "utf8",
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, ...options.env },
+
+  if (options.stdoutPath) {
+    mkdirSync(dirname(options.stdoutPath), { recursive: true });
+  }
+  if (options.stderrPath) {
+    mkdirSync(dirname(options.stderrPath), { recursive: true });
+  }
+
+  const stdoutFile = options.stdoutPath ? createWriteStream(options.stdoutPath, { encoding: "utf8" }) : undefined;
+  const stderrFile = options.stderrPath ? createWriteStream(options.stderrPath, { encoding: "utf8" }) : undefined;
+
+  return await new Promise<CommandResult>((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd,
+      env: { ...process.env, ...options.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+
+    const finalize = (result: CommandResult) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      stdoutFile?.end();
+      stderrFile?.end();
+      resolve(result);
+    };
+
+    const fail = (error: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      stdoutFile?.end();
+      stderrFile?.end();
+      reject(error);
+    };
+
+    child.on("error", fail);
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      stdout += text;
+      stdoutFile?.write(text);
+      if (options.streamOutput) {
+        process.stdout.write(text);
+      }
+    });
+
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      stderr += text;
+      stderrFile?.write(text);
+      if (options.streamOutput) {
+        process.stderr.write(text);
+      }
+    });
+
+    child.on("close", (status) => {
+      finalize({ status, stdout, stderr });
+    });
+
+    if (options.input) {
+      child.stdin?.write(options.input, "utf8");
+    }
+    child.stdin?.end();
   });
 }
 
-function runCodex(agent: CodexConfig | undefined, prompt: string, root: string): SpawnSyncReturns<string> {
-  return runCommand([...codexCommand(agent), prompt], root, { env: agent?.env });
+function logCommandStart(
+  label: string,
+  cmd: string[],
+  root: string,
+  stdoutPath: string,
+  stderrPath: string,
+  displayCmd = cmd,
+): void {
+  console.log(`${label}: ${formatCommand(displayCmd)}`);
+  console.log(`${label}: cwd ${root}`);
+  console.log(`${label}: stdout log ${stdoutPath}`);
+  console.log(`${label}: stderr log ${stderrPath}`);
+}
+
+async function runCodex(
+  agent: CodexConfig | undefined,
+  prompt: string,
+  root: string,
+  stdoutPath: string,
+  stderrPath: string,
+  label: string,
+): Promise<CommandResult> {
+  const cmd = [...codexCommand(agent), prompt];
+  logCommandStart(label, cmd, root, stdoutPath, stderrPath, [...codexCommand(agent), "<prompt>"]);
+  return await runCommand(cmd, root, {
+    env: agent?.env,
+    stdoutPath,
+    stderrPath,
+    streamOutput: true,
+  });
 }
 
 function renderPrompt(
@@ -780,7 +892,7 @@ function updateStep(
   state.updated_at = nowIso();
 }
 
-function buildFeedback(result: SpawnSyncReturns<string>): string {
+function buildFeedback(result: CommandResult): string {
   const chunks: string[] = [];
   if (result.stdout?.trim()) {
     chunks.push(`STDOUT:\n${result.stdout.trim()}`);
@@ -791,7 +903,7 @@ function buildFeedback(result: SpawnSyncReturns<string>): string {
   return chunks.join("\n\n") || `Command exited with code ${result.status ?? 1}.`;
 }
 
-function agentVerifierPassed(result: SpawnSyncReturns<string>, verify: AgentVerifierConfig): boolean {
+function agentVerifierPassed(result: CommandResult, verify: AgentVerifierConfig): boolean {
   const pass = agentVerifierPassRule(verify);
   const stdout = result.stdout ?? "";
   const stderr = result.stderr ?? "";
@@ -810,7 +922,7 @@ function agentVerifierPassed(result: SpawnSyncReturns<string>, verify: AgentVeri
   return true;
 }
 
-function runVerifier(
+async function runVerifier(
   config: WorkflowConfig,
   root: string,
   promptDir: string,
@@ -818,14 +930,21 @@ function runVerifier(
   context: RenderContext,
   attempt: number,
   runCount: number,
-): VerifierExecution {
+): Promise<VerifierExecution> {
   const verify = resolveStepVerify(step, context);
   if (!verify) {
     throw new Error(`Step ${step.name} has no verifier`);
   }
+  const verifyStdoutPath = logFilePath(promptDir, step.name, runCount, attempt, "verify", "stdout");
+  const verifyStderrPath = logFilePath(promptDir, step.name, runCount, attempt, "verify", "stderr");
 
   if (Array.isArray(verify)) {
-    const result = runCommand(verify, root);
+    logCommandStart(`verify ${step.name}`, verify, root, verifyStdoutPath, verifyStderrPath);
+    const result = await runCommand(verify, root, {
+      stdoutPath: verifyStdoutPath,
+      stderrPath: verifyStderrPath,
+      streamOutput: true,
+    });
     return {
       passed: result.status === 0,
       feedback: buildFeedback(result),
@@ -833,8 +952,10 @@ function runVerifier(
         verify_type: "command",
         verify_cmd: verify,
         verify_returncode: result.status ?? 1,
-        verify_stdout: result.stdout?.slice(-4000) ?? "",
-        verify_stderr: result.stderr?.slice(-4000) ?? "",
+        verify_stdout: sliceTail(result.stdout),
+        verify_stderr: sliceTail(result.stderr),
+        verify_stdout_log: verifyStdoutPath,
+        verify_stderr_log: verifyStderrPath,
       },
     };
   }
@@ -844,7 +965,14 @@ function runVerifier(
   const verifierPromptPath = resolvePath(promptDir, `${step.name}.run-${runCount}.attempt-${attempt}.verify.md`);
   writeFileSync(verifierPromptPath, verifierPrompt, "utf8");
 
-  const result = runCodex(verifierProfile.config, verifierPrompt, root);
+  const result = await runCodex(
+    verifierProfile.config,
+    verifierPrompt,
+    root,
+    verifyStdoutPath,
+    verifyStderrPath,
+    `verify ${step.name}`,
+  );
   const passed = result.status === 0 && agentVerifierPassed(result, verify);
   const feedback = passed
     ? buildFeedback(result)
@@ -863,8 +991,10 @@ function runVerifier(
       verify_prompt: verifierPromptPath,
       verify_pass_rule: agentVerifierPassRule(verify),
       verify_returncode: result.status ?? 1,
-      verify_stdout: result.stdout?.slice(-4000) ?? "",
-      verify_stderr: result.stderr?.slice(-4000) ?? "",
+      verify_stdout: sliceTail(result.stdout),
+      verify_stderr: sliceTail(result.stderr),
+      verify_stdout_log: verifyStdoutPath,
+      verify_stderr_log: verifyStderrPath,
     },
   };
 }
@@ -913,7 +1043,7 @@ function parseArgs(argv: string[]): CliArgs {
   return parsed;
 }
 
-function runStep(
+async function runStep(
   config: WorkflowConfig,
   root: string,
   statePath: string,
@@ -921,7 +1051,7 @@ function runStep(
   state: WorkflowState,
   step: WorkflowStep,
   args: CliArgs,
-): StepRunResult {
+): Promise<StepRunResult> {
   const context: RenderContext = {
     vars: config.vars ?? {},
     steps: state.steps,
@@ -970,12 +1100,21 @@ function runStep(
       console.log(`dry-run: rendered prompt ${relative(root, promptPath)}`);
     } else {
       const executionAgent = resolveAgentProfile(config, step.agent, `${step.name}.agent`);
-      const agentResult = runCodex(executionAgent.config, prompt, root);
+      const agentStdoutPath = logFilePath(promptDir, step.name, runCount, attempt, "agent", "stdout");
+      const agentStderrPath = logFilePath(promptDir, step.name, runCount, attempt, "agent", "stderr");
+      const agentResult = await runCodex(
+        executionAgent.config,
+        prompt,
+        root,
+        agentStdoutPath,
+        agentStderrPath,
+        `agent ${step.name}`,
+      );
       let extractedOutputs: Record<string, string> | undefined;
       let outputError: string | undefined;
       if (agentResult.status === 0) {
         try {
-          extractedOutputs = extractStepOutputs(step, agentResult.stdout ?? "");
+          extractedOutputs = extractStepOutputs(step, agentResult.stdout);
         } catch (error) {
           outputError = error instanceof Error ? error.message : String(error);
         }
@@ -987,8 +1126,10 @@ function runStep(
         agent_profile: executionAgent.name,
         agent_cmd: codexCommand(executionAgent.config),
         agent_returncode: agentResult.status ?? 1,
-        agent_stdout: agentResult.stdout?.slice(-4000) ?? "",
-        agent_stderr: agentResult.stderr?.slice(-4000) ?? "",
+        agent_stdout: sliceTail(agentResult.stdout),
+        agent_stderr: sliceTail(agentResult.stderr),
+        agent_stdout_log: agentStdoutPath,
+        agent_stderr_log: agentStderrPath,
         ...(extractedOutputs ? { outputs: extractedOutputs } : {}),
         ...(outputError ? { output_error: outputError } : {}),
       });
@@ -1058,7 +1199,7 @@ function runStep(
       };
     }
 
-    const verifier = runVerifier(config, root, promptDir, step, context, attempt, runCount);
+    const verifier = await runVerifier(config, root, promptDir, step, context, attempt, runCount);
     const status: StepStatus = verifier.passed ? "passed" : "verify_failed";
     updateStep(state, step.name, status, attempt, runCount, {
       ...state.steps[step.name],
@@ -1154,7 +1295,7 @@ function nextStepName(
   return defaultNext;
 }
 
-function runWorkflow(args: CliArgs): number {
+async function runWorkflow(args: CliArgs): Promise<number> {
   const configPath = resolvePath(args.configPath);
   const root = dirname(configPath);
   const baseConfig = assertConfig(loadJson<JsonObject>(configPath));
@@ -1193,7 +1334,7 @@ function runWorkflow(args: CliArgs): number {
 
     const { step, index } = entry;
     const defaultNext = config.steps[index + 1]?.name ?? null;
-    const result = runStep(config, root, statePath, promptDir, state, step, args);
+    const result = await runStep(config, root, statePath, promptDir, state, step, args);
 
     if (result.status !== "passed" && result.status !== "optional_failed" && result.status !== "skipped") {
       console.log(`workflow state: ${statePath}`);
@@ -1214,10 +1355,14 @@ function runWorkflow(args: CliArgs): number {
   return 0;
 }
 
-try {
-  process.exitCode = runWorkflow(parseArgs(process.argv.slice(2)));
-} catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`workflow error: ${message}`);
-  process.exitCode = 2;
+async function main(): Promise<void> {
+  try {
+    process.exitCode = await runWorkflow(parseArgs(process.argv.slice(2)));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`workflow error: ${message}`);
+    process.exitCode = 2;
+  }
 }
+
+await main();

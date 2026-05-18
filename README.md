@@ -29,6 +29,8 @@ You can inject workflow variables from the CLI:
 npm run workflow -- workflow.template.example.json --dry-run --force --var SKILL_NAME=article-reviewer
 ```
 
+During real runs, Foreman now streams agent and verifier stdout/stderr directly to the terminal and also writes per-attempt log files under `prompt_dir/logs/`.
+
 To try an agent-based reviewer instead of a shell verifier:
 
 ```bash
@@ -243,6 +245,22 @@ Use an agent verifier:
 ```
 
 Agent verifiers run in a fresh Codex CLI session, just like normal execution steps. The `pass` block is required for deterministic evaluation: Foreman only marks the step as passed when the verifier exits successfully and the configured pass rule matches its output.
+
+## Logs
+
+Foreman keeps execution visible in two ways during non-dry runs:
+
+- stdout and stderr stream live into the terminal while the step is running
+- full logs are written to `prompt_dir/logs/` for each agent and verifier attempt
+
+The workflow state file also records:
+
+- `agent_stdout_log`
+- `agent_stderr_log`
+- `verify_stdout_log`
+- `verify_stderr_log`
+
+So if a Claude or Codex run stalls midway, you can tail the active log file directly.
 
 ## Step Outputs
 
